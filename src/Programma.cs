@@ -12,7 +12,7 @@ namespace ScaricaFoto
 {
     static class Programma
     {
-        public const string Versione = "2.0";
+        public const string Versione = "2.1";
         [STAThread]
         static void Main()
         {
@@ -26,7 +26,7 @@ namespace ScaricaFoto
     {
         readonly Label titolo = new Label(), testo = new Label(), dettaglio = new Label();
         readonly ProgressBar barra = new ProgressBar();
-        readonly FlowLayoutPanel pulsanti = new FlowLayoutPanel();
+        readonly FlowLayoutPanel pulsanti = new FlowLayoutPanel(), extra = new FlowLayoutPanel();
         readonly Timer riprova = new Timer { Interval = 3000 };
         readonly ThreadSta sta = new ThreadSta();
         readonly Rapporto rap;
@@ -37,19 +37,22 @@ namespace ScaricaFoto
         Piano piano;
         string baseDir, cartellaRapporti, esitoTesto = "NORMALE";
         bool copiaInCorso, aspettaTelefono;
+        DateTime copiaInizio;
+        Opzioni opz;
 
         public Finestra()
         {
             Text = "ScaricaFoto " + Programma.Versione + " - foto e video dal telefono";
-            Size = new Size(860, 600);
-            MinimumSize = new Size(700, 520);
+            Size = new Size(860, 700);
+            MinimumSize = new Size(700, 620);
             StartPosition = FormStartPosition.CenterScreen;
             Font = new Font("Segoe UI", 13f);
             BackColor = Color.White;
 
-            var t = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = new Padding(24) };
+            var t = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Padding = new Padding(24) };
             t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             t.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -58,14 +61,26 @@ namespace ScaricaFoto
             dettaglio.AutoSize = true; dettaglio.ForeColor = Color.DimGray; dettaglio.Font = new Font("Segoe UI", 11f); dettaglio.MaximumSize = new Size(780, 0);
             barra.Dock = DockStyle.Top; barra.Height = 28; barra.Visible = false;
             pulsanti.Dock = DockStyle.Fill; pulsanti.AutoSize = true; pulsanti.FlowDirection = FlowDirection.LeftToRight; pulsanti.WrapContents = true;
-            t.Controls.Add(titolo, 0, 0); t.Controls.Add(testo, 0, 1); t.Controls.Add(dettaglio, 0, 2); t.Controls.Add(barra, 0, 3); t.Controls.Add(pulsanti, 0, 4);
+            extra.AutoSize = true; extra.Dock = DockStyle.Fill; extra.FlowDirection = FlowDirection.TopDown; extra.WrapContents = false; extra.Font = new Font("Segoe UI", 12f);
+            t.Controls.Add(titolo, 0, 0); t.Controls.Add(testo, 0, 1); t.Controls.Add(extra, 0, 2); t.Controls.Add(dettaglio, 0, 3); t.Controls.Add(barra, 0, 4); t.Controls.Add(pulsanti, 0, 5);
             Controls.Add(t);
 
             var cartella = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ScaricaFoto", "Rapporti");
             rap = new Rapporto(cartella); cartellaRapporti = cartella;
             lav = new Lavoro(rap, Dispositivi.SpazioLibero);
             lav.Messaggio = m => Ui(() => dettaglio.Text = m);
-            lav.Avanzamento = (fatti, tot, nome) => Ui(() => { barra.Maximum = Math.Max(tot, 1); barra.Value = Math.Min(fatti, barra.Maximum); dettaglio.Text = "Sto copiando " + (fatti + 1) + " di " + tot + ": " + nome; });
+            lav.Avanzamento = (fatti, tot, nome, byteFatti, byteTot) => Ui(() =>
+            {
+                barra.Maximum = Math.Max(tot, 1); barra.Value = Math.Min(fatti, barra.Maximum);
+                var s = "Sto copiando " + (fatti + 1) + " di " + tot + ": " + nome;
+                var sec = (DateTime.Now - copiaInizio).TotalSeconds;
+                if (sec > 15 && byteFatti > 0)
+                {
+                    var vel = byteFatti / sec;                       // byte al secondo
+                    s += "\r\nVelocita': " + (vel / 1048576.0).ToString("N1") + " MB al secondo - " + (byteTot > byteFatti ? "restano " + Util.Durata((byteTot - byteFatti) / vel) : "quasi finito");
+                }
+                dettaglio.Text = s;
+            });
 
             rap.Scrivi("=== RAPPORTO ScaricaFoto " + Programma.Versione + " (programma .exe) ===");
             rap.Scrivi("Avvio: " + rap.Inizio.ToString("yyyy-MM-dd HH:mm:ss"));
@@ -101,7 +116,7 @@ namespace ScaricaFoto
         // ---- pagine ---------------------------------------------------------------------------------------------
         void Pagina(string t, string corpo, int modoBarra, params KeyValuePair<string, Action>[] bottoni)
         {
-            titolo.Text = t; testo.Text = corpo; dettaglio.Text = "";
+            titolo.Text = t; testo.Text = corpo; dettaglio.Text = ""; extra.Controls.Clear();
             barra.Visible = modoBarra > 0;
             barra.Style = modoBarra == 1 ? ProgressBarStyle.Marquee : ProgressBarStyle.Continuous;
             barra.Value = 0;
@@ -176,8 +191,54 @@ namespace ScaricaFoto
             rap.Stato = "scansione";
             sta.Esegui(() =>
             {
+                string errore = null;
+                try { lav.Cerca(sorgente.Radice); }
+                catch (Exception e) { errore = e.ToString(); }
+                Ui(() => Opzioni_(errore));
+            });
+        }
+
+        // Pagina "Cosa vuoi copiare?": tutto spuntato = copia tutto, come sul telefono.
+        void Opzioni_(string errore)
+        {
+            if (errore != null) { rap.Scrivi("ERRORE scansione: " + errore); esitoTesto = "ERRORE: scansione"; Pagina("Qualcosa non va", "Non sono riuscito a leggere il telefono. Controlla che sia sbloccato e su \"Trasferimento file\".", 0, B("Riprova", Cerca), B("Apri il rapporto", ApriRapporti)); return; }
+            if (lav.Trovati.Count == 0)
+            {
+                esitoTesto = "FINITO: nessun file trovato";
+                Pagina("Non ho trovato foto o video", "Controlla che il telefono sia sbloccato e su \"Trasferimento file\", poi riprova.", 0, B("Riprova", Cerca), B("Esci", Close));
+                return;
+            }
+            int nVideo = lav.Trovati.Count(f => Util.EVideo(f.Nome)), nFoto = lav.Trovati.Count - nVideo;
+            Pagina("Cosa vuoi copiare?", "Ho trovato " + lav.Trovati.Count + " file. Se non sai cosa scegliere, premi CONTINUA: copio tutto.", 0, B("CONTINUA", () => Piano_()));
+            var cFoto = new CheckBox { Text = "Foto (" + nFoto + ")", Checked = nFoto > 0, Enabled = nFoto > 0, AutoSize = true };
+            var cVideo = new CheckBox { Text = "Video (" + nVideo + ")", Checked = nVideo > 0, Enabled = nVideo > 0, AutoSize = true };
+            var periodi = lav.Periodi();
+            var combo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 480 };
+            combo.Items.AddRange(periodi.Select(x => x.Testo).ToArray()); combo.SelectedIndex = 0;
+            var cTipo = new CheckBox { Text = "Metti foto e video in cartelle separate (Foto, Video)", AutoSize = true };
+            var cData = new CheckBox { Text = "Dividi per data: una cartella per anno e per mese", AutoSize = true };
+            extra.Controls.AddRange(new Control[] { cFoto, cVideo, new Label { Text = "Periodo:", AutoSize = true, Margin = new Padding(3, 10, 3, 0) }, combo, new Label { Text = "Come metto in ordine:", AutoSize = true, Margin = new Padding(3, 10, 3, 0) }, cTipo, cData, new Label { Text = "Se non spunti niente in ordine, tengo le cartelle del telefono.", AutoSize = true, ForeColor = Color.DimGray, Font = new Font("Segoe UI", 10f) } });
+            // il pulsante CONTINUA legge le scelte al momento del clic
+            pulsanti.Controls.Clear();
+            var ok = new Button { Text = "CONTINUA", AutoSize = true, MinimumSize = new Size(260, 64), Font = new Font("Segoe UI", 14f, FontStyle.Bold), Margin = new Padding(0, 6, 12, 6) };
+            ok.Click += (s, e) =>
+            {
+                if (!cFoto.Checked && !cVideo.Checked) { MessageBox.Show("Spunta almeno una voce: Foto oppure Video.", "ScaricaFoto"); return; }
+                opz = new Opzioni { Foto = cFoto.Checked, Video = cVideo.Checked, PerTipo = cTipo.Checked, PerData = cData.Checked, Periodo = periodi[combo.SelectedIndex] };
+                Piano_();
+            };
+            pulsanti.Controls.Add(ok);
+        }
+
+        void Piano_()
+        {
+            if (opz == null) opz = new Opzioni();
+            Pagina("Preparo l'elenco", "Un momento...", 1);
+            rap.Stato = "preparazione del piano";
+            sta.Esegui(() =>
+            {
                 Piano p = null; string errore = null;
-                try { p = lav.Prepara(sorgente.Radice, baseDir, d.FileSystem); }
+                try { p = lav.Pianifica(baseDir, dest.FileSystem, opz); }
                 catch (Exception e) { errore = e.ToString(); }
                 Ui(() => Conferma(p, errore));
             });
@@ -185,15 +246,9 @@ namespace ScaricaFoto
 
         void Conferma(Piano p, string errore)
         {
-            if (errore != null) { rap.Scrivi("ERRORE scansione: " + errore); esitoTesto = "ERRORE: scansione"; Pagina("Qualcosa non va", "Non sono riuscito a leggere il telefono. Controlla che sia sbloccato e su \"Trasferimento file\".", 0, B("Riprova", Cerca), B("Apri il rapporto", ApriRapporti)); return; }
+            if (errore != null) { rap.Scrivi("ERRORE piano: " + errore); esitoTesto = "ERRORE: piano"; Pagina("Qualcosa non va", "Non riesco a preparare l'elenco.", 0, B("Riprova", Cerca), B("Apri il rapporto", ApriRapporti)); return; }
             piano = p;
-            if (lav.Trovati.Count == 0)
-            {
-                esitoTesto = "FINITO: nessun file trovato";
-                Pagina("Non ho trovato foto o video", "Controlla che il telefono sia sbloccato e su \"Trasferimento file\", poi riprova.", 0, B("Riprova", Cerca), B("Esci", Close));
-                return;
-            }
-            var riga = "Ho trovato " + lav.Trovati.Count + " foto e video.";
+            var riga = "Ho trovato " + lav.Trovati.Count + " foto e video." + (p.Esclusi > 0 ? "\r\nNe escludo " + p.Esclusi + " come hai chiesto." : "");
             if (p.GiaPresenti > 0) riga += "\r\nNe avevo gia' copiati " + p.GiaPresenti + " in precedenza: li salto.";
             if (p.DaCopiare.Count == 0)
             {
@@ -211,7 +266,7 @@ namespace ScaricaFoto
 
         void Copia()
         {
-            copiaInCorso = true;
+            copiaInCorso = true; copiaInizio = DateTime.Now;
             Pagina("Copia in corso", "NON scollegare il cavo e NON chiudere la finestra.\r\n\r\nPuoi lasciare il computer cosi': ti avviso io quando ho finito.", 2, B("Ferma", () => { lav.Annulla = true; }));
             barra.Maximum = Math.Max(piano.DaCopiare.Count, 1);
             sta.Esegui(() =>
@@ -229,16 +284,16 @@ namespace ScaricaFoto
             if (errore != null) { rap.Scrivi("ERRORE IMPREVISTO: " + errore); es = new Esito { Testo = "ERRORE IMPREVISTO", Errori = 1 }; }
             esitoTesto = es.Testo;
             rap.Fine(es.Testo, null);
-            if (es.Errori == 0 && !es.Annullato)
+            if (es.Errori == 0 && !es.Annullato && es.NonVerificati == 0)
             {
                 SystemSounds.Asterisk.Play();
-                Pagina("FATTO!", "Ho copiato " + es.Copiati + " foto e video.\r\n\r\nLi trovi in:\r\n" + baseDir + "\r\n\r\nOra puoi scollegare il cavo o la chiavetta.", 0, B("Apri la cartella", ApriCartella), B("Chiudi", Close));
+                Pagina("FATTO!", "Ho copiato " + es.Copiati + " foto e video.\r\nControllo finale: tutti i " + es.Verificati + " file sono nella cartella e completi (" + Util.Gb(es.Byte) + " GB).\r\n\r\nLi trovi in:\r\n" + baseDir + "\r\n\r\nOra puoi scollegare il cavo o la chiavetta.", 0, B("Apri la cartella", ApriCartella), B("Chiudi", Close));
                 ApriCartella();
             }
             else
             {
                 SystemSounds.Exclamation.Play();
-                Pagina(es.Annullato ? "Copia fermata" : "Non e' andato tutto bene", "Copiati " + es.Copiati + ", con problemi " + es.Errori + ".\r\n\r\nNessun problema: rilancia il programma e ripartira' da dove si e' fermato, senza rifare quello che e' gia' stato copiato.\r\n\r\nSe continua a non funzionare, fai vedere a chi ti aiuta il rapporto.", 0, B("Apri la cartella", ApriCartella), B("Apri il rapporto", ApriRapporti), B("Chiudi", Close));
+                Pagina(es.Annullato ? "Copia fermata" : "Non e' andato tutto bene", "Copiati " + es.Copiati + ", con problemi " + (es.Errori + es.NonVerificati) + (es.NonVerificati > 0 ? " (" + es.NonVerificati + " file non superano il controllo finale)" : "") + ".\r\n\r\nNessun problema: rilancia il programma e ripartira' da dove si e' fermato, senza rifare quello che e' gia' stato copiato.\r\n\r\nSe continua a non funzionare, fai vedere a chi ti aiuta il rapporto.", 0, B("Apri la cartella", ApriCartella), B("Apri il rapporto", ApriRapporti), B("Chiudi", Close));
                 if (!es.Annullato) ApriRapporti();
             }
         }

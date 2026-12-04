@@ -11,6 +11,7 @@ namespace ScaricaFoto.Test
         public string Nome { get; set; }
         public bool ECartella { get; set; }
         public long Byte { get; set; }
+        public DateTime? Data { get; set; }
         public string Contenuto = "abc";
         public List<IElemento> Sotto = new List<IElemento>();
         public IEnumerable<IElemento> Figli() { return Sotto; }
@@ -20,7 +21,7 @@ namespace ScaricaFoto.Test
             if (Modo == "ok") File.WriteAllText(Path.Combine(cartella, Nome), Contenuto);
             else if (Modo == "diversa") File.WriteAllText(Path.Combine(cartella, Nome), Contenuto + "12");
         }
-        public static Fake F(string n, long b, string c = "abc") { return new Fake { Nome = n, Byte = b, Contenuto = c }; }
+        public static Fake F(string n, long b, string c = "abc", DateTime? data = null) { return new Fake { Nome = n, Byte = b, Contenuto = c, Data = data }; }
         public static Fake D(string n, params IElemento[] f) { return new Fake { Nome = n, ECartella = true, Sotto = f.ToList() }; }
     }
 
@@ -41,6 +42,8 @@ namespace ScaricaFoto.Test
                 Fake.F("senzaext", 3));
         }
 
+        static Piano Prepara(Lavoro l, IEnumerable<IElemento> radice, string dir, string fs, Opzioni o = null) { l.Cerca(radice); return l.Pianifica(dir, fs, o ?? new Opzioni()); }
+
         static Lavoro Nuovo(string tmp, out Rapporto r)
         {
             r = new Rapporto(Path.Combine(tmp, "rapporti" + Guid.NewGuid().ToString("N").Substring(0, 6)));
@@ -57,7 +60,7 @@ namespace ScaricaFoto.Test
                 var dest = Path.Combine(tmp, "dest");
 
                 // scansione ed esclusioni
-                var p = lav.Prepara(Radice().Sotto, dest, "exFAT");
+                var p = Prepara(lav, Radice().Sotto, dest, "exFAT");
                 var nomi = lav.Trovati.Select(f => f.Cartella + "|" + f.Nome).OrderBy(x => x).ToList();
                 Assert(nomi.Contains("DCIM|a.JPG") && nomi.Contains("DCIM\\Camera|v.mp4") && nomi.Contains("Android\\media|si.png"), "trovati: " + string.Join(",", nomi));
                 Assert(nomi.Contains("Video.mp4|figlio.mp4"), "cartella chiamata Video.mp4 esplorata");
@@ -95,16 +98,16 @@ namespace ScaricaFoto.Test
                 // FAT32
                 var grandi = Fake.D("g", Fake.F("grande.mp4", 5L << 30), Fake.F("ok.mp4", 10));
                 var l2 = Nuovo(tmp, out r);
-                var pf = l2.Prepara(grandi.Sotto, Path.Combine(tmp, "f32"), "FAT32");
+                var pf = Prepara(l2, grandi.Sotto, Path.Combine(tmp, "f32"), "FAT32");
                 Assert(pf.TroppoGrandi == 1 && pf.DaCopiare.Count == 1, "FAT32 salta >=4GB");
-                var px = l2.Prepara(grandi.Sotto, Path.Combine(tmp, "xf"), "exFAT");
+                var px = Prepara(l2, grandi.Sotto, Path.Combine(tmp, "xf"), "exFAT");
                 Assert(px.TroppoGrandi == 0 && px.DaCopiare.Count == 2, "exFAT copia i grandi");
 
                 // percorso completo + rapporto
                 var l3 = Nuovo(tmp, out r);
                 var base3 = Path.Combine(tmp, "chiav", "FotoCopiate", "Tel");
                 r.ImpostaCopia(Path.Combine(tmp, "chiav", "FotoCopiate", "_Rapporti"));
-                var p3 = l3.Prepara(Radice().Sotto, base3, "exFAT");
+                var p3 = Prepara(l3, Radice().Sotto, base3, "exFAT");
                 var es = l3.Copia(p3, Path.Combine(tmp, "chiav", "FotoCopiate"), "X:");
                 r.Fine(es.Testo, null);
                 Assert(es.Testo == "COMPLETATO" && es.Copiati == 4 && es.Errori == 0, "esito " + es.Testo);
@@ -115,7 +118,7 @@ namespace ScaricaFoto.Test
                     Assert(t.Contains(v), "rapporto contiene '" + v + "'");
                 // seconda esecuzione: niente duplicati
                 var l4 = Nuovo(tmp, out r);
-                var p4 = l4.Prepara(Radice().Sotto, base3, "exFAT");
+                var p4 = Prepara(l4, Radice().Sotto, base3, "exFAT");
                 Assert(p4.DaCopiare.Count == 0 && p4.GiaPresenti == 4, "seconda esecuzione: tutto gia presente");
                 Assert(Directory.GetFiles(base3, "*", SearchOption.AllDirectories).Length == 4, "nessun duplicato");
 
@@ -123,7 +126,7 @@ namespace ScaricaFoto.Test
                 Fake.Modo = "nulla";
                 var l5 = Nuovo(tmp, out r);
                 var base5 = Path.Combine(tmp, "e5");
-                var p5 = l5.Prepara(Radice().Sotto, base5, "exFAT");
+                var p5 = Prepara(l5, Radice().Sotto, base5, "exFAT");
                 var es5 = l5.Copia(p5, base5, "X:");
                 Assert(es5.Testo.StartsWith("FERMATO") && es5.Errori == 3, "3 errori di fila: " + es5.Testo + " " + es5.Errori);
                 Assert(File.ReadAllText(r.Percorso).Contains("ERRORE  ") && !Directory.GetDirectories(base5, "_temp_*").Any(), "errori nel rapporto");
@@ -132,7 +135,7 @@ namespace ScaricaFoto.Test
                 // annulla dall'utente
                 var l6 = Nuovo(tmp, out r);
                 var base6 = Path.Combine(tmp, "e6");
-                var p6 = l6.Prepara(Radice().Sotto, base6, "exFAT");
+                var p6 = Prepara(l6, Radice().Sotto, base6, "exFAT");
                 l6.Annulla = true;
                 var es6 = l6.Copia(p6, base6, "X:");
                 Assert(es6.Annullato && es6.Copiati == 0, "annullato");
@@ -149,6 +152,44 @@ namespace ScaricaFoto.Test
                 File.WriteAllText(Path.Combine(cartRap, "ScaricaFoto_20000101_000000.txt"), "10:00:00  avvio senza chiusura\r\n");
                 var r2 = new Rapporto(cartRap);
                 Assert(r2.Incompleti().Contains("ScaricaFoto_20000101_000000.txt") && !r2.Incompleti().Contains(Path.GetFileName(r.Percorso)), "rapporto senza chiusura segnalato");
+
+                // scelte: solo foto, periodo, divisione per tipo e data
+                var mix = Fake.D("m",
+                    Fake.F("f1.jpg", 3, "abc", new DateTime(2024, 3, 5)), Fake.F("f2.jpg", 3, "abc", new DateTime(2023, 12, 31)),
+                    Fake.F("v1.mp4", 3, "xyz", new DateTime(2024, 3, 20)), Fake.F("senzadata.jpg", 3, "abc", new DateTime(1899, 12, 30)));
+                var l8 = Nuovo(tmp, out r); l8.Cerca(mix.Sotto);
+                var per = l8.Periodi();
+                Assert(per[0].Testo == "Tutto il periodo" && per.Any(x => x.Testo.StartsWith("Solo il 2024 (2 file)")) && per.Any(x => x.Testo.StartsWith("Solo il 2023 (1 file)")), "periodi: " + string.Join("; ", per.Select(x => x.Testo)));
+                var b8 = Path.Combine(tmp, "o1");
+                var po = l8.Pianifica(b8, "exFAT", new Opzioni { Video = false });
+                Assert(po.DaCopiare.Count == 3 && po.Esclusi == 1, "solo foto");
+                po = l8.Pianifica(b8, "exFAT", new Opzioni { Periodo = per.First(x => x.Testo.StartsWith("Solo il 2024")) });
+                Assert(po.DaCopiare.Count == 2 && po.Esclusi == 2, "solo 2024 (senza data esclusa)");
+                po = l8.Pianifica(b8, "exFAT", new Opzioni { PerTipo = true, PerData = true });
+                var dirs = po.DaCopiare.Select(v => v.Dir.Substring(b8.Length + 1).Replace(Path.DirectorySeparatorChar, '/')).OrderBy(x => x).ToList();
+                Assert(dirs.SequenceEqual(new[] { "Foto/2023/12 - Dicembre", "Foto/2024/03 - Marzo", "Foto/Data sconosciuta", "Video/2024/03 - Marzo" }), "cartelle: " + string.Join(",", dirs));
+                po = l8.Pianifica(b8, "exFAT", new Opzioni { PerData = true });
+                Assert(po.DaCopiare.Any(v => v.Dir.EndsWith("2024" + Path.DirectorySeparatorChar + "03 - Marzo")) && po.DaCopiare.Count == 4, "solo per data");
+                var es8 = l8.Copia(l8.Pianifica(b8, "exFAT", new Opzioni { PerTipo = true, PerData = true }), b8, "X:");
+                Assert(es8.Testo == "COMPLETATO" && File.Exists(Path.Combine(b8, "Video", "2024", "03 - Marzo", "v1.mp4")), "copia divisa: " + es8.Testo);
+
+                // verifica finale
+                Assert(es8.Verificati == 4 && es8.NonVerificati == 0 && File.ReadAllText(r.Percorso).Contains("VERIFICA: 4 file controllati"), "verifica ok");
+                var l9 = Nuovo(tmp, out r); var b9 = Path.Combine(tmp, "o9");
+                var p9 = Prepara(l9, mix.Sotto, b9, "exFAT");
+                var voce0 = p9.DaCopiare[0];
+                l9.Avanzamento = (fatti, tot, nome, bf, bt) => { if (fatti == 1 && voce0.Finale != null) File.Delete(voce0.Finale); };   // il primo file sparisce a copia in corso
+                var es9 = l9.Copia(p9, b9, "X:");
+                Assert(es9.NonVerificati == 1 && es9.Testo.Contains("1 FILE NON VERIFICATI") && File.ReadAllText(r.Percorso).Contains("VERIFICA FALLITA"), "verifica trova il file sparito: " + es9.Testo);
+
+                // tempo stimato
+                Assert(Util.Durata(30) == "meno di un minuto" && Util.Durata(300) == "circa 5 minuti" && Util.Durata(3900) == "circa 1 ora e 5 minuti", "durata testo");
+                // tante foto piccole: con i controlli fitti non servono 300 ms a file
+                var tante = Fake.D("t", Enumerable.Range(0, 40).Select(i => (IElemento)Fake.F("img" + i + ".jpg", 3)).ToArray());
+                var l10 = Nuovo(tmp, out r); l10.PassoMs = 300;
+                var p10 = Prepara(l10, tante.Sotto, Path.Combine(tmp, "o10"), "exFAT");
+                var t0 = DateTime.Now; var es10 = l10.Copia(p10, Path.Combine(tmp, "o10"), "X:");
+                Assert(es10.Copiati == 40 && (DateTime.Now - t0).TotalSeconds < 6, "40 foto piccole in " + (DateTime.Now - t0).TotalSeconds + " s (con 300 ms fissi sarebbero 12 s)");
             }
             catch (Exception e) { Console.WriteLine(e); return 1; }
             finally { try { Directory.Delete(tmp, true); } catch { } }

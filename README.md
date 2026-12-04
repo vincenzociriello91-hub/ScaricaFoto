@@ -8,6 +8,10 @@ in un posto sicuro (chiavetta USB o cartella Immagini del computer). **Non cance
 2. Collega il telefono con il cavo e **sbloccalo**. Se compare una domanda sul telefono: Android "Trasferimento file", iPhone "Consenti".
 3. Fai doppio clic su `ScaricaFoto.exe` e segui le istruzioni nella finestra. Se Windows avvisa, scegli "Maggiori informazioni" e poi "Esegui comunque".
 
+Il programma `.exe` ti fa scegliere (o puoi premere CONTINUA e copia tutto): solo foto o solo video, un periodo (ultimi 30 giorni, un anno),
+e se mettere i file in cartelle per tipo (Foto, Video) e/o per data (anno e mese). Durante la copia mostra velocita' e tempo rimasto;
+alla fine fa un controllo e dice che tutti i file sono nella cartella e completi.
+
 Alla fine si apre da sola la cartella con le foto. Se si interrompe, basta rilanciarlo: riparte da dove era arrivato.
 
 ## Note

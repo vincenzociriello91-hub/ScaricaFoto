@@ -15,27 +15,36 @@ namespace ScaricaFoto
         string Nome { get; }
         bool ECartella { get; }
         long Byte { get; }                    // 0 = il telefono non dichiara la dimensione
+        DateTime? Data { get; }               // data di scatto o di modifica, se nota
         IEnumerable<IElemento> Figli();       // solo per le cartelle
         void CopiaIn(string cartella);        // avvia la copia (puo' essere asincrona)
     }
 
     public class FileTrovato
     {
-        public IElemento Item; public string Nome; public string Cartella; public long Byte;
+        public IElemento Item; public string Nome; public string Cartella; public long Byte; public DateTime? Data;
     }
 
-    public class Voce { public FileTrovato File; public string Dir; public string Nome; }
+    public class Voce { public FileTrovato File; public string Dir; public string Nome; public string Finale; public long Dim; }
+
+    public class Periodo { public string Testo; public Func<DateTime?, bool> Vale; }
+
+    public class Opzioni
+    {
+        public bool Foto = true, Video = true, PerTipo, PerData;   // cosa copiare, come dividere in cartelle
+        public Periodo Periodo;
+    }
 
     public class Piano
     {
         public List<Voce> DaCopiare = new List<Voce>();
-        public int GiaPresenti, TroppoGrandi;
+        public int GiaPresenti, TroppoGrandi, Esclusi;
         public long Totale;
     }
 
     public class Esito
     {
-        public int Copiati, Errori, Avvisi, Elaborati, Totale;
+        public int Copiati, Errori, Avvisi, Elaborati, Totale, Verificati, NonVerificati;
         public long Byte;
         public string Testo = "";
         public bool Annullato;
@@ -112,6 +121,32 @@ namespace ScaricaFoto
             (".jpg .jpeg .png .heic .heif .gif .webp .bmp .tif .tiff .avif .dng .raw .cr2 .cr3 .nef .arw " +
              ".mp4 .mov .avi .mkv .3gp .m4v .webm .mts .m2ts .wmv .insv").Split(' '));
 
+        static readonly HashSet<string> Filmati = new HashSet<string>(".mp4 .mov .avi .mkv .3gp .m4v .webm .mts .m2ts .wmv .insv".Split(' '));
+        static readonly string[] Mesi = { "Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno", "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre" };
+        public static bool EVideo(string nome) { return Filmati.Contains(Path.GetExtension(nome).ToLowerInvariant()); }
+        // Date prima del 1971 (es. 1899) = "sconosciuta" per Windows.
+        public static DateTime? DataValida(DateTime? d) { return d.HasValue && d.Value.Year >= 1971 ? d : (DateTime?)null; }
+        // Cartella (relativa) dove mettere il file: come sul telefono, oppure divisa per tipo e/o data.
+        public static string Sottocartella(FileTrovato f, Opzioni o)
+        {
+            var parti = new List<string>();
+            if (o.PerTipo) parti.Add(EVideo(f.Nome) ? "Video" : "Foto");
+            if (o.PerData)
+            {
+                var d = DataValida(f.Data);
+                if (d == null) parti.Add("Data sconosciuta");
+                else { parti.Add(d.Value.Year.ToString()); parti.Add(d.Value.Month.ToString("00") + " - " + Mesi[d.Value.Month - 1]); }
+            }
+            return parti.Count == 0 ? f.Cartella : string.Join("\\", parti);
+        }
+        public static string Durata(double secondi)
+        {
+            if (secondi < 60) return "meno di un minuto";
+            int m = (int)Math.Round(secondi / 60);
+            if (m < 60) return "circa " + m + (m == 1 ? " minuto" : " minuti");
+            return "circa " + (m / 60) + (m / 60 == 1 ? " ora" : " ore") + " e " + (m % 60) + " minuti";
+        }
+
         public static string NomeSicuro(string nome)
         {
             var s = Regex.Replace(nome ?? "", "[\\\\/:*?\"<>|\\x00-\\x1F]", "_").Trim().TrimEnd('.');
@@ -149,7 +184,7 @@ namespace ScaricaFoto
         public Func<string, long> SpazioLibero;       // dispositivo -> byte liberi
         public volatile bool Annulla;
         public Action<string> Messaggio = delegate { };
-        public Action<int, int, string> Avanzamento = delegate { };   // fatti, totale, nome file
+        public Action<int, int, string, long, long> Avanzamento = delegate { };   // fatti, totale, nome file, byte fatti, byte totali
         public int PassoMs = 300, LimiteBaseS = 180, FermoDiversaMs = 15000, FermoIgnotaMs = 3000;
         public List<FileTrovato> Trovati = new List<FileTrovato>();
         public int ErroriScansione;
@@ -179,7 +214,7 @@ namespace ScaricaFoto
                     }
                     else if (Util.Estensioni.Contains(est))
                     {
-                        Trovati.Add(new FileTrovato { Item = e, Nome = nome, Cartella = relativo, Byte = e.Byte });
+                        Trovati.Add(new FileTrovato { Item = e, Nome = nome, Cartella = relativo, Byte = e.Byte, Data = e.Data });
                         if (Trovati.Count % 50 == 0) Messaggio("Trovati " + Trovati.Count + " file...");
                     }
                 }
@@ -187,8 +222,7 @@ namespace ScaricaFoto
             }
         }
 
-        // Scansione + piano: salta i file gia' presenti e (su FAT32) quelli da 4 GB in su.
-        public Piano Prepara(IEnumerable<IElemento> radice, string baseDir, string fs)
+        public void Cerca(IEnumerable<IElemento> radice)
         {
             Trovati.Clear(); ErroriScansione = 0;
             var t0 = DateTime.Now;
@@ -200,17 +234,44 @@ namespace ScaricaFoto
                 R.Scrivi("Per estensione: " + string.Join(", ", Trovati.GroupBy(f => Path.GetExtension(f.Nome).ToLowerInvariant()).OrderByDescending(g => g.Count()).Select(g => g.Key + "=" + g.Count())));
                 foreach (var g in Trovati.GroupBy(f => f.Cartella).OrderByDescending(g => g.Count()).Take(30)) R.Scrivi("  cartella '" + g.Key + "': " + g.Count() + " file");
             }
+        }
+
+        // Periodi tra cui scegliere, in base alle date dei file trovati.
+        public List<Periodo> Periodi()
+        {
+            var l = new List<Periodo> { new Periodo { Testo = "Tutto il periodo", Vale = d => true } };
+            var date = Trovati.Select(f => Util.DataValida(f.Data)).Where(d => d.HasValue).Select(d => d.Value).ToList();
+            if (date.Count == 0) return l;
+            var limite = DateTime.Now.AddDays(-30);
+            int n30 = date.Count(d => d >= limite);
+            if (n30 > 0 && n30 < Trovati.Count) l.Add(new Periodo { Testo = "Ultimi 30 giorni (" + n30 + " file)", Vale = d => d.HasValue && d.Value >= limite });
+            foreach (var g in date.GroupBy(d => d.Year).OrderByDescending(g => g.Key))
+            {
+                int anno = g.Key;
+                l.Add(new Periodo { Testo = "Solo il " + anno + " (" + g.Count() + " file)", Vale = d => d.HasValue && d.Value.Year == anno });
+            }
+            return l;
+        }
+
+        // Piano: applica le scelte, salta i file gia' presenti e (su FAT32) quelli da 4 GB in su.
+        // shortcut: se si divide per tipo/data, due file diversi con stesso nome e stessa dimensione nella stessa cartella contano come uno; migliorare con un confronto di data se serve.
+        public Piano Pianifica(string baseDir, string fs, Opzioni o)
+        {
+            if (o.Periodo == null) o.Periodo = Periodi()[0];
+            R.Scrivi("Scelte: foto=" + o.Foto + ", video=" + o.Video + ", periodo='" + o.Periodo.Testo + "', dividi per tipo=" + o.PerTipo + ", dividi per data=" + o.PerData);
             var p = new Piano();
             foreach (var f in Trovati)
             {
-                var dir = Util.DirDestinazione(baseDir, f.Cartella);
+                if (Util.EVideo(f.Nome) ? !o.Video : !o.Foto) { p.Esclusi++; continue; }
+                if (!o.Periodo.Vale(Util.DataValida(f.Data))) { p.Esclusi++; continue; }
+                var dir = Util.DirDestinazione(baseDir, Util.Sottocartella(f, o));
                 var nome = Util.NomeSicuro(f.Nome);
                 if (Util.PercorsoLibero(dir, nome, f.Byte) == null) { p.GiaPresenti++; continue; }
                 if (fs == "FAT32" && f.Byte >= 4L * 1073741824L) { p.TroppoGrandi++; R.Scrivi("SALTATO (oltre 4 GB, FAT32): " + f.Cartella + "\\" + f.Nome); continue; }
                 p.DaCopiare.Add(new Voce { File = f, Dir = dir, Nome = nome });
                 p.Totale += f.Byte;
             }
-            R.Scrivi(string.Format("Piano: {0} trovati, {1} gia' presenti, {2} da copiare ({3} GB), {4} troppo grandi", Trovati.Count, p.GiaPresenti, p.DaCopiare.Count, Util.Gb(p.Totale), p.TroppoGrandi));
+            R.Scrivi(string.Format("Piano: {0} trovati, {1} esclusi dalle scelte, {2} gia' presenti, {3} da copiare ({4} GB), {5} troppo grandi", Trovati.Count, p.Esclusi, p.GiaPresenti, p.DaCopiare.Count, Util.Gb(p.Totale), p.TroppoGrandi));
             return p;
         }
 
@@ -220,21 +281,22 @@ namespace ScaricaFoto
         {
             Directory.CreateDirectory(cartellaTemp);
             file.Item.CopiaIn(cartellaTemp);
-            long ultima = -1; var fermoDa = DateTime.Now; int stabile = 0;
+            long ultima = -1; var inizioFile = DateTime.Now; var fermoDa = inizioFile;
             // shortcut: dimensione non dichiarata o diversa (iPhone converte HEIC) = "completo" dopo 3 s (15 s se diversa) di file fermo e apribile in esclusiva.
-            int fermoTick = (file.Byte > 0 ? FermoDiversaMs : FermoIgnotaMs) / PassoMs;
+            int fermoMs = file.Byte > 0 ? FermoDiversaMs : FermoIgnotaMs;
             while (true)
             {
-                Thread.Sleep(PassoMs);
+                // controlli fitti all'inizio (le foto piccole finiscono subito), poi piu' radi
+                Thread.Sleep(Math.Min(PassoMs, 20 + (int)((DateTime.Now - inizioFile).TotalMilliseconds / 5)));
                 if (Annulla) throw new OperationCanceledException();
                 var f = new DirectoryInfo(cartellaTemp).GetFiles().FirstOrDefault();
                 long ora = -1;
                 if (f != null) { f.Refresh(); ora = f.Length; }
-                if (ora != ultima) { ultima = ora; fermoDa = DateTime.Now; stabile = 0; } else stabile++;
+                if (ora != ultima) { ultima = ora; fermoDa = DateTime.Now; }
                 if (f != null && ora > 0)
                 {
                     bool uguale = file.Byte > 0 && ora == file.Byte;
-                    if (uguale || stabile >= fermoTick)
+                    if (uguale || (DateTime.Now - fermoDa).TotalMilliseconds >= fermoMs)
                     {
                         bool libero = false;
                         try { using (File.Open(f.FullName, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { libero = true; } } catch { }
@@ -271,6 +333,23 @@ namespace ScaricaFoto
         }
         static bool ProcessoVivo(int pid) { try { System.Diagnostics.Process.GetProcessById(pid); return true; } catch { return false; } }
 
+        // Controllo finale: ogni file copiato esiste ancora nella destinazione con la dimensione attesa.
+        // shortcut: confronto di dimensione, non di contenuto; un confronto con hash raddoppierebbe i tempi.
+        void Verifica(Piano p, Esito es)
+        {
+            foreach (var d in p.DaCopiare.Where(x => x.Finale != null))
+            {
+                try
+                {
+                    var fi = new FileInfo(d.Finale);
+                    if (fi.Exists && fi.Length == d.Dim && fi.Length > 0) es.Verificati++;
+                    else { es.NonVerificati++; R.Scrivi("VERIFICA FALLITA: " + d.Finale + " (atteso " + d.Dim + " byte, trovato " + (fi.Exists ? fi.Length.ToString() : "nessun file") + ")"); }
+                }
+                catch (Exception e) { es.NonVerificati++; R.Scrivi("VERIFICA FALLITA: " + d.Finale + ": " + e.Message); }
+            }
+            R.Scrivi("VERIFICA: " + es.Verificati + " file controllati e in ordine, " + es.NonVerificati + " con problemi.");
+        }
+
         public Esito Copia(Piano p, string radiceDest, string dispositivo)
         {
             var temp = Path.Combine(radiceDest, "_temp_" + System.Diagnostics.Process.GetCurrentProcess().Id);
@@ -288,7 +367,7 @@ namespace ScaricaFoto
                     var f = d.File;
                     var etichetta = f.Cartella + "\\" + f.Nome;
                     R.Stato = "copia del file " + k + " di " + es.Totale + ": " + etichetta + " (copiati " + es.Copiati + ", errori " + es.Errori + ")";
-                    Avanzamento(k - 1, es.Totale, f.Nome);
+                    Avanzamento(k - 1, es.Totale, f.Nome, es.Byte, p.Totale);
                     var t1 = DateTime.Now;
                     try
                     {
@@ -299,6 +378,7 @@ namespace ScaricaFoto
                         var avviso = CopiaUno(f, finale, Path.Combine(temp, k.ToString()));
                         var sec = Math.Max((DateTime.Now - t1).TotalSeconds, 0.001);
                         es.Copiati++; es.Byte += f.Byte; consecutivi = 0;
+                        d.Finale = finale; d.Dim = new FileInfo(finale).Length;
                         R.Scrivi(string.Format("OK  {0}  ({1} byte, {2:N1} s, {3:N1} MB/s)", etichetta, f.Byte, sec, f.Byte / 1048576.0 / sec));
                         if (avviso != null) { es.Avvisi++; R.Scrivi("AVVISO  " + etichetta + ": " + avviso); }
                     }
@@ -312,7 +392,9 @@ namespace ScaricaFoto
                     }
                     if (k % 25 == 0) { R.Scrivi(string.Format("AVANZAMENTO: {0} di {1}, copiati {2}, errori {3}, {4} GB", k, es.Totale, es.Copiati, es.Errori, Util.Gb(es.Byte))); R.Sincronizza(); }
                 }
+                Verifica(p, es);
                 if (es.Testo == "") es.Testo = es.Errori == 0 ? "COMPLETATO" : "COMPLETATO CON " + es.Errori + " ERRORI";
+                if (es.NonVerificati > 0) es.Testo += " - " + es.NonVerificati + " FILE NON VERIFICATI";
             }
             finally
             {

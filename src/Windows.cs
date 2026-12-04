@@ -54,6 +54,15 @@ namespace ScaricaFoto
                 return 0;
             }
         }
+        public DateTime? Data
+        {
+            get
+            {
+                try { object d = item.ExtendedProperty("System.ItemDate"); if (d is DateTime) return (DateTime)d; DateTime t; if (d != null && DateTime.TryParse(d.ToString(), out t)) return t; } catch { }
+                try { return (DateTime)item.ModifyDate; } catch { }
+                return null;
+            }
+        }
         public IEnumerable<IElemento> Figli() { return Elenca(shell, item.GetFolder); }
         public void CopiaIn(string cartella) { shell.NameSpace(cartella).CopyHere(item, 1556); }   // 1556 = senza finestre, senza domande
 
