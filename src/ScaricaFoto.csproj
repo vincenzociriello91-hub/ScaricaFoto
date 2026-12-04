@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <!-- .NET Framework 4.8 e' gia' dentro Windows 10/11: l'exe e' piccolo e non chiede installazioni. -->
+    <TargetFramework>net48</TargetFramework>
+    <AssemblyName>ScaricaFoto</AssemblyName>
+    <RootNamespace>ScaricaFoto</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>2.2.0</Version>
+    <Product>ScaricaFoto</Product>
+    <Description>Copia foto e video da telefono o chiavetta</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="Microsoft.CSharp" />
+  </ItemGroup>
+</Project>
