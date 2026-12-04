@@ -1,0 +1,16 @@
+# ScaricaFoto
+
+Copia **tutte le foto e i video** di un telefono (Android o iPhone) o di una chiavetta/scheda di memoria
+in un posto sicuro (chiavetta USB o cartella Immagini del computer). **Non cancella e non modifica nulla** sul telefono.
+
+## Come si usa (3 passi)
+1. Scarica `ScaricaFoto.bat` (pagina del file su GitHub, pulsante "Download raw file") e mettilo sul Desktop.
+2. Collega il telefono con il cavo e **sbloccalo**. Se compare una domanda sul telefono: Android "Trasferimento file", iPhone "Consenti".
+3. Fai doppio clic su `ScaricaFoto.bat` e segui le istruzioni. Se Windows avvisa, scegli "Maggiori informazioni" e poi "Esegui comunque".
+
+Alla fine si apre da sola la cartella con le foto. Se si interrompe, basta rilanciarlo: riparte da dove era arrivato.
+
+## Note
+- Foto che sono solo su iCloud (non scaricate sull'iPhone) non si possono copiare.
+- Ogni uso scrive un rapporto completo in `%LOCALAPPDATA%\ScaricaFoto\Rapporti` e nella cartella `_Rapporti` accanto alle foto copiate.
+- Prove automatiche: `pwsh -NoProfile -File test_scaricafoto.ps1`

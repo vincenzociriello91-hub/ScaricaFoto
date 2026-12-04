@@ -28,6 +28,8 @@ function NuovaRadice {
         (FDir 'DCIM' @((FFile 'a.JPG' 3), (FFile '.trashed.jpg' 3), (FFile 'x.txt' 1), (FDir 'Camera' @((FFile 'v.mp4' 3 'xyz')))))
         (FDir 'Android' @((FDir 'data' @((FFile 'no.jpg' 1))), (FDir 'obb' @((FFile 'no2.jpg' 1))), (FDir 'media' @((FFile 'si.png' 3)))))
         (FDir 'backup.zip' @((FFile 'dentro.jpg' 1)))
+        (FDir '$RECYCLE.BIN' @((FFile 'cestino.jpg' 1)))
+        (FDir 'System Volume Information' @((FFile 'sys.jpg' 1)))
         (FDir 'Video.mp4' @((FFile 'figlio.mp4' 3)))
         (FFile 'senzaext' 3)
     )).GetFolder
@@ -35,7 +37,7 @@ function NuovaRadice {
 # Shell finta: CopyHere scrive il contenuto del file nella cartella di destinazione.
 $script:ModoCopia = 'ok'
 $script:ShellFinta = [pscustomobject]@{}
-$script:ShellFinta | Add-Member ScriptMethod NameSpace { param($p) $o = [pscustomobject]@{ P = $p }
+$script:ShellFinta | Add-Member ScriptMethod NameSpace { param($p) if ($p -eq 'SORG\') { return $script:RadiceSorgDisco }; $o = [pscustomobject]@{ P = $p }
     $o | Add-Member ScriptMethod CopyHere { param($i, $fl)
         switch ($script:ModoCopia) {
             'ok'      { [IO.File]::WriteAllText((Join-Path $this.P $i.Name), $i.C) }
@@ -52,7 +54,7 @@ Assert ($nomi -contains 'DCIM\Camera|v.mp4') 'sottocartella'
 Assert ($nomi -contains 'Android\media|si.png') 'Android\media si'
 Assert (-not ($nomi -contains '|Video.mp4')) 'cartella chiamata Video.mp4 non e un file'
 Assert ($nomi -contains 'Video.mp4|figlio.mp4') 'dentro cartella Video.mp4 si entra'
-Assert (-not ($nomi -match 'no\.jpg|no2\.jpg|trashed|dentro|x\.txt')) "esclusioni: $($nomi -join ',')"
+Assert (-not ($nomi -match 'no\.jpg|no2\.jpg|trashed|dentro|cestino|sys\.jpg|x\.txt')) "esclusioni: $($nomi -join ',')"
 Assert ($script:Trovati.Count -eq 4) "conteggio $($script:Trovati.Count): $($nomi -join ',')"
 Assert ((NomeFile (FFile 'senzaext' 3)) -eq 'senzaext') 'nome senza estensione resta com e'
 $conPath = FFile 'IMG_0001' 3; $conPath.Path = '::{x}\\\?\usb#fake\SID\DCIM\IMG_0001.HEIC'
@@ -136,11 +138,12 @@ function NuovaShell { $script:ShellFinta }
 function ElencoTelefoni { @($telefonoFinto) }
 function ElencoDischi { @([pscustomobject]@{ DeviceID = $disco; VolumeName = 'USBTEST'; DriveType = 2; FileSystem = 'exFAT'; Size = [uint64]64GB; FreeSpace = [uint64]32GB }) }
 function SpazioLibero($x) { [int64]32GB }
+function CartellaImmagini { Join-Path $radiceTest 'Immagini' }
 function Read-Host { param($Prompt) if ($Prompt -like '*numero*') { '1' } else { '' } }
-function UltimoRapportoUsb { Get-Content -Raw (Get-ChildItem (Join-Path $disco 'FotoTelefono\_Rapporti') -Filter '*.txt' | Sort-Object Name | Select-Object -Last 1).FullName }
+function UltimoRapportoUsb { Get-Content -Raw (Get-ChildItem (Join-Path $disco 'FotoCopiate\_Rapporti') -Filter '*.txt' | Sort-Object Name | Select-Object -Last 1).FullName }
 
 Avvia
-$cartella = Join-Path $disco 'FotoTelefono'
+$cartella = Join-Path $disco 'FotoCopiate'
 $nomeTel = 'Telefono_ Prova'
 Assert (Test-Path (Join-Path $cartella "$nomeTel/DCIM/a.JPG")) 'avvia: a.JPG copiato'
 Assert (Test-Path (Join-Path $cartella "$nomeTel/DCIM/Camera/v.mp4")) 'avvia: sottocartella copiata'
@@ -177,6 +180,18 @@ function ElencoDischi { throw 'guasto finto' }
 Avvia
 Assert ($script:Esito -eq 'ERRORE IMPREVISTO') 'errore imprevisto gestito'
 Assert ((Get-Content -Raw $script:Log) -match '(?s)guasto finto.*FINE RAPPORTO') 'errore imprevisto nel rapporto'
+
+# da chiavetta/scheda verso il computer (nessuna scelta da fare: tutto automatico)
+Start-Sleep -Seconds 1
+$script:RadiceSorgDisco = NuovaRadice
+function ElencoTelefoni { @() }
+function ElencoDischi { @([pscustomobject]@{ DeviceID = 'SORG'; VolumeName = 'SCHEDA'; DriveType = 2; FileSystem = 'FAT32'; Size = [uint64]8GB; FreeSpace = [uint64]1GB }) }
+Avvia
+Assert ($script:Esito -eq 'COMPLETATO') "chiavetta -> computer: $script:Esito"
+$pcFoto = Join-Path $radiceTest 'Immagini/FotoCopiate/SCHEDA (SORG)'
+Assert (Test-Path (Join-Path $pcFoto 'DCIM/a.JPG')) 'chiavetta -> computer: foto copiata'
+Assert (Test-Path (Join-Path $radiceTest 'Immagini/FotoCopiate/_Rapporti')) 'chiavetta -> computer: rapporto accanto alle foto'
+Assert (-not (Get-ChildItem (Join-Path $radiceTest 'Immagini') -Recurse -Filter '*cestino*')) 'cestino della chiavetta ignorato'
 
 Remove-Item -Recurse -Force $radiceTest
 "TUTTE LE PROVE OK ($script:Prove controlli)"

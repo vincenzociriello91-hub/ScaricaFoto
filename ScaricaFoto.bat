@@ -9,7 +9,7 @@ exit /b
 #>
 
 $ErrorActionPreference = 'Stop'
-$Versione = '1.1'
+$Versione = '1.2'
 $Estensioni = '.jpg','.jpeg','.png','.heic','.heif','.gif','.webp','.bmp','.tif','.tiff','.avif',
               '.dng','.raw','.cr2','.cr3','.nef','.arw',
               '.mp4','.mov','.avi','.mkv','.3gp','.m4v','.webm','.mts','.m2ts','.wmv','.insv'
@@ -102,7 +102,8 @@ function Scegli($titolo, $voci) {
     Write-Host $titolo -ForegroundColor Cyan
     for ($i = 0; $i -lt $voci.Count; $i++) { Write-Host ("  [{0}] {1}" -f ($i + 1), $voci[$i]) }
     while ($true) {
-        $r = Read-Host "Scrivi il numero e premi Invio (0 = esci)"
+        $r = (Read-Host "Scrivi il numero e premi Invio (Invio da solo = 1, scrivi 0 per uscire)").Trim()
+        if ($r -eq '') { return 0 }
         $n = 0
         if ([int]::TryParse($r, [ref]$n) -and $n -ge 0 -and $n -le $voci.Count) { return ($n - 1) }
     }
@@ -153,6 +154,7 @@ function Scansiona($cartella, $relativo) {
             $est = [IO.Path]::GetExtension((NomeSicuro $nome)).ToLower()
             if ($e.IsFolder) {
                 if ($est -eq '.zip') { continue }   # Windows mostra gli zip come cartelle: non si aprono
+                if ($nome.StartsWith('$') -or $nome -eq 'System Volume Information') { continue }   # cartelle di sistema delle chiavette
                 $sotto = (([string]$relativo) + '\' + (NomeSicuro $nome)).TrimStart('\')
                 if ($sotto -match '(^|\\)Android\\(data|obb)$') { continue }
                 Scansiona $e.GetFolder $sotto
@@ -206,11 +208,56 @@ function ElencoTelefoni {
     @($script:Shell.NameSpace(17).Items() | Where-Object { ($_.Path -like '*usb#*' -or -not $_.IsFileSystem) -and $_.Path -notmatch '^[A-Za-z]:' })
 }
 function ElencoDischi {
-    @(Get-CimInstance Win32_LogicalDisk | Where-Object { ($_.DriveType -eq 2 -or $_.DriveType -eq 3) -and $_.Size -and $_.DeviceID -ne $env:SystemDrive } | Sort-Object DriveType)
+    @(Get-CimInstance Win32_LogicalDisk | Where-Object { ($_.DriveType -eq 2 -or $_.DriveType -eq 3) -and $_.Size } | Sort-Object DriveType)
 }
 function SpazioLibero($dispositivo) { (New-Object IO.DriveInfo $dispositivo).AvailableFreeSpace }
+function CartellaImmagini {
+    $p = [Environment]::GetFolderPath('MyPictures')
+    if (-not $p) { $p = Join-Path $env:USERPROFILE 'Pictures' }
+    return $p
+}
+function ErroreSemplice($msg) {
+    if ($msg -like '*ferma da troppo tempo*') { return "il telefono ha smesso di rispondere (si e' bloccato o il cavo si e' mosso?)" }
+    if ($msg -like '*spazio insufficiente*') { return "non c'e' piu' spazio nel posto dove salvo" }
+    return $msg
+}
+function Apri($percorso) {
+    if ($env:SF_TEST) { return }
+    try { Start-Process explorer.exe -ArgumentList ('"' + $percorso + '"') } catch {}
+}
+function Suona { if (-not $env:SF_TEST) { try { [Console]::Beep(880, 250); [Console]::Beep(1175, 400) } catch {} } }
 
-# Decide cosa copiare: salta i file gia' presenti e (su FAT32) quelli da 4 GB in su.
+# Telefoni collegati + chiavette/schede: da qui si puo' prelevare.
+function ElencoSorgenti {
+    $r = New-Object System.Collections.ArrayList
+    foreach ($t in (ElencoTelefoni)) {
+        Registra "Dispositivo trovato: '$($t.Name)' percorso '$($t.Path)'"
+        [void]$r.Add([pscustomobject]@{ Testo = "Telefono: $($t.Name)"; Nome = [string]$t.Name; Radice = $t.GetFolder; DeviceID = $null })
+    }
+    foreach ($d in (ElencoDischi)) {
+        if ($d.DriveType -ne 2) { continue }
+        $nome = if ($d.VolumeName) { "$($d.VolumeName) ($($d.DeviceID))" } else { "Chiavetta ($($d.DeviceID))" }
+        [void]$r.Add([pscustomobject]@{ Testo = "Chiavetta o scheda di memoria: $nome"; Nome = $nome; Radice = $script:Shell.NameSpace($d.DeviceID + '\'); DeviceID = $d.DeviceID })
+    }
+    return $r
+}
+# Posti dove salvare (mai la sorgente). Chiavette per prime se si copia dal telefono, il computer per primo se si copia da una chiavetta.
+function ElencoDestinazioni($sorgente) {
+    $pc = Join-Path (CartellaImmagini) 'FotoCopiate'
+    $sys = @(ElencoDischi | Where-Object { $_.DeviceID -eq $env:SystemDrive })[0]
+    if (-not $sys) { $sys = [pscustomobject]@{ DeviceID = $env:SystemDrive; VolumeName = ''; DriveType = 3; FileSystem = 'NTFS'; FreeSpace = [uint64](SpazioLibero $env:SystemDrive) } }
+    $voceComputer = [pscustomobject]@{ Testo = ("Questo computer (cartella Immagini, liberi {0:N1} GB)" -f ($sys.FreeSpace / 1GB)); Radice = $pc; Disco = $sys; Chiavetta = $false }
+    $altri = New-Object System.Collections.ArrayList
+    foreach ($d in (ElencoDischi)) {
+        if ($d.DeviceID -eq $env:SystemDrive -or $d.DeviceID -eq $sorgente.DeviceID) { continue }
+        $tipo = if ($d.DriveType -eq 2) { 'chiavetta' } else { 'altro disco' }
+        [void]$altri.Add([pscustomobject]@{ Testo = ("{0} {1} ({2}, {3}, liberi {4:N1} GB)" -f $tipo, $d.DeviceID, $d.VolumeName, $d.FileSystem, ($d.FreeSpace / 1GB)); Radice = (Join-Path $d.DeviceID 'FotoCopiate'); Disco = $d; Chiavetta = ($d.DriveType -eq 2) })
+    }
+    $chiavette = @($altri | Where-Object { $_.Chiavetta }); $dischi = @($altri | Where-Object { -not $_.Chiavetta })
+    if ($sorgente.DeviceID) { return @($voceComputer) + $chiavette + $dischi }
+    return $chiavette + $dischi + @($voceComputer)
+}
+
 function Pianifica($trovati, $base, $fs) {
     $daCopiare = New-Object System.Collections.ArrayList
     $r = [pscustomobject]@{ DaCopiare = $daCopiare; GiaPresenti = 0; TroppoGrandi = 0; Totale = [int64]0 }
@@ -238,8 +285,20 @@ function PulisciTemp($radice) {
 function Principale {
     $script:Trovati = New-Object System.Collections.ArrayList
     $script:ErroriScansione = 0
-    Write-Host "=== ScaricaFoto $Versione : foto e video dal telefono alla chiavetta ===" -ForegroundColor Green
-    Write-Host "Prima di iniziare: telefono SBLOCCATO e in modalita' 'Trasferimento file'."
+    Write-Host ""
+    Write-Host "==============================================================" -ForegroundColor Green
+    Write-Host "   SCARICA FOTO E VIDEO   (versione $Versione)" -ForegroundColor Green
+    Write-Host "==============================================================" -ForegroundColor Green
+    Write-Host "Questo programma copia le foto e i video del telefono (o di una"
+    Write-Host "chiavetta o scheda di memoria) in un posto sicuro."
+    Write-Host "Non cancella e non modifica NULLA sul telefono." -ForegroundColor Yellow
+    Write-Host ""
+    Write-Host "Prima di iniziare:"
+    Write-Host "  1) Collega il telefono al computer con il suo cavo."
+    Write-Host "  2) Sblocca il telefono (codice o impronta)."
+    Write-Host "  3) Se sul telefono compare una domanda:"
+    Write-Host "       Android: scegli 'Trasferimento file'."
+    Write-Host "       iPhone:  tocca 'Consenti' o 'Autorizza'."
     Registra "=== RAPPORTO ScaricaFoto $Versione ==="
     Registra ("Avvio: {0:yyyy-MM-dd HH:mm:ss}" -f $script:Inizio)
     Registra "Windows $([Environment]::OSVersion.Version) - PowerShell $($PSVersionTable.PSVersion) - computer $env:COMPUTERNAME - cultura $((Get-Culture).Name) - PID $PID"
@@ -247,63 +306,80 @@ function Principale {
     Registra "Rapporto locale: $script:Log"
     foreach ($n in (RapportiIncompleti)) { Registra "ATTENZIONE: il rapporto precedente '$n' non ha la riga di chiusura: quell'uso e' terminato in modo anomalo (crash, spegnimento, processo ucciso)." }
     $script:Shell = NuovaShell
+    foreach ($d in (ElencoDischi)) { Registra ("Disco: {0} '{1}' tipo {2} {3} totale {4:N1} GB liberi {5:N1} GB" -f $d.DeviceID, $d.VolumeName, $d.DriveType, $d.FileSystem, ($d.Size / 1GB), ($d.FreeSpace / 1GB)) }
 
-    # 1) telefono
+    # 1) da dove prendere
     while ($true) {
-        Stato 'ricerca telefono'
-        $telefoni = ElencoTelefoni
-        foreach ($t in $telefoni) { Registra "Dispositivo trovato: '$($t.Name)' percorso '$($t.Path)'" }
-        if ($telefoni.Count -gt 0) { break }
-        Scrivi "Nessun telefono trovato. Collegalo, sbloccalo e scegli 'Trasferimento file' (iPhone: 'Autorizza')." Yellow
-        if ((Read-Host "Premi Invio per riprovare (0 = esci)") -eq '0') { ImpostaEsito 'ANNULLATO: nessun telefono, l utente ha scelto di uscire'; return }
+        Stato 'ricerca telefono o chiavetta'
+        $sorgenti = @(ElencoSorgenti)
+        if ($sorgenti.Count -gt 0) { break }
+        Write-Host ""
+        Scrivi "Non vedo nessun telefono o chiavetta. Controlla che:" Yellow
+        Scrivi "  - il cavo sia ben inserito (a volte serve un altro cavo: quello della carica a volte non basta);" Yellow
+        Scrivi "  - il telefono sia SBLOCCATO;" Yellow
+        Scrivi "  - sul telefono tu abbia scelto 'Trasferimento file' (Android) o 'Consenti' (iPhone)." Yellow
+        if ((Read-Host "Poi premi Invio per riprovare (scrivi 0 per uscire)").Trim() -eq '0') { ImpostaEsito 'ANNULLATO: niente da cui copiare, l utente ha scelto di uscire'; return }
     }
-    $i = Scegli "Quale telefono?" @($telefoni | ForEach-Object { $_.Name })
-    if ($i -lt 0) { ImpostaEsito 'ANNULLATO: l utente ha scelto di uscire (scelta telefono)'; return }
-    $telefono = $telefoni[$i]
-    Scrivi "Telefono scelto: $($telefono.Name)"
+    if ($sorgenti.Count -eq 1) { $sorgente = $sorgenti[0]; Write-Host ""; Scrivi "Ho trovato: $($sorgente.Testo)" Green }
+    else {
+        $i = Scegli "Da dove vuoi prendere foto e video?" @($sorgenti | ForEach-Object { $_.Testo })
+        if ($i -lt 0) { ImpostaEsito 'ANNULLATO: l utente ha scelto di uscire (scelta origine)'; return }
+        $sorgente = $sorgenti[$i]
+        Scrivi "Origine scelta: $($sorgente.Testo)"
+    }
 
-    # 2) chiavetta
-    Stato 'scelta chiavetta'
-    $dischi = ElencoDischi
-    foreach ($d in $dischi) { Registra ("Disco: {0} '{1}' tipo {2} {3} totale {4:N1} GB liberi {5:N1} GB" -f $d.DeviceID, $d.VolumeName, $d.DriveType, $d.FileSystem, ($d.Size / 1GB), ($d.FreeSpace / 1GB)) }
-    if ($dischi.Count -eq 0) { Scrivi "Nessuna chiavetta trovata. Inseriscila e riavvia il programma." Red; ImpostaEsito 'ANNULLATO: nessuna chiavetta trovata'; return }
-    $voci = @($dischi | ForEach-Object {
-        $tipo = if ($_.DriveType -eq 2) { 'chiavetta' } else { 'disco' }
-        "{0}  {1}  ({2}, {3}, liberi {4:N1} GB)" -f $_.DeviceID, $_.VolumeName, $tipo, $_.FileSystem, ($_.FreeSpace / 1GB)
-    })
-    $i = Scegli "Dove salvo? (scegli la chiavetta)" $voci
-    if ($i -lt 0) { ImpostaEsito 'ANNULLATO: l utente ha scelto di uscire (scelta chiavetta)'; return }
-    $disco = $dischi[$i]
-    $radice = Join-Path $disco.DeviceID 'FotoTelefono'
-    $base = Join-Path $radice (NomeSicuro $telefono.Name)
+    # 2) dove salvare
+    Stato 'scelta destinazione'
+    $dest = @(ElencoDestinazioni $sorgente)
+    foreach ($x in $dest) { Registra "Destinazione possibile: $($x.Testo) -> $($x.Radice)" }
+    $scelta = $null
+    if ($dest.Count -eq 1) { $scelta = $dest[0] }
+    elseif (-not $sorgente.DeviceID -and @($dest | Where-Object { $_.Chiavetta }).Count -eq 1) { $scelta = @($dest | Where-Object { $_.Chiavetta })[0] }
+    if ($scelta) { Scrivi "Salvo qui: $($scelta.Testo)" Green }
+    else {
+        $i = Scegli "Dove vuoi salvare foto e video?" @($dest | ForEach-Object { $_.Testo })
+        if ($i -lt 0) { ImpostaEsito 'ANNULLATO: l utente ha scelto di uscire (scelta destinazione)'; return }
+        $scelta = $dest[$i]
+        Scrivi "Destinazione scelta: $($scelta.Testo)"
+    }
+    $disco = $scelta.Disco
+    $radice = $scelta.Radice
+    $base = Join-Path $radice (NomeSicuro $sorgente.Nome)
     $rapporti = Join-Path $radice '_Rapporti'
     New-Item -ItemType Directory -Force -Path $base, $rapporti | Out-Null
     $script:LogUsb = Join-Path $rapporti (Split-Path $script:Log -Leaf)
     if ('SfChiusura' -as [type]) { [SfChiusura]::Copia = $script:LogUsb }
-    Scrivi "Destinazione: $base ($($disco.FileSystem), liberi $([math]::Round($disco.FreeSpace / 1GB, 1)) GB)"
-    Registra "Copia del rapporto sulla chiavetta: $script:LogUsb"
+    Registra "Cartella di destinazione: $base ($($disco.FileSystem), liberi $([math]::Round($disco.FreeSpace / 1GB, 1)) GB)"
+    Registra "Copia del rapporto: $script:LogUsb"
     Sincronizza
 
     # 3) scansione
-    Stato 'scansione del telefono'
-    Scrivi "Cerco foto e video sul telefono (puo' richiedere diversi minuti)..." Cyan
+    Stato 'scansione'
+    Write-Host ""
+    Scrivi "Sto cercando foto e video. Puo' volerci qualche minuto: non chiudere questa finestra." Cyan
     $t0 = Get-Date
-    Scansiona $telefono.GetFolder ''
+    Scansiona $sorgente.Radice ''
     $sommaByte = [int64](($script:Trovati | Measure-Object Byte -Sum).Sum)
     Registra ("Scansione finita in {0:N0} s: {1} file, {2:N2} GB, errori di lettura {3}" -f ((Get-Date) - $t0).TotalSeconds, $script:Trovati.Count, ($sommaByte / 1GB), $script:ErroriScansione)
     if ($script:Trovati.Count -gt 0) {
         Registra ("Per estensione: " + (($script:Trovati | Group-Object { [IO.Path]::GetExtension($_.Nome).ToLower() } | Sort-Object Count -Descending | ForEach-Object { "{0}={1}" -f $_.Name, $_.Count }) -join ', '))
         foreach ($g in ($script:Trovati | Group-Object Cartella | Sort-Object Count -Descending | Select-Object -First 30)) { Registra ("  cartella '{0}': {1} file" -f $g.Name, $g.Count) }
     }
-    if ($script:Trovati.Count -eq 0) { Scrivi "Nessuna foto o video trovato. Controlla che il telefono sia sbloccato e in 'Trasferimento file'." Red; ImpostaEsito 'FINITO: nessun file trovato sul telefono'; return }
+    if ($script:Trovati.Count -eq 0) {
+        Scrivi "Non ho trovato nessuna foto o video. Controlla che il telefono sia sbloccato e su 'Trasferimento file', poi riprova." Red
+        ImpostaEsito 'FINITO: nessun file trovato'; return
+    }
 
     $piano = Pianifica $script:Trovati $base $disco.FileSystem
     $daCopiare = $piano.DaCopiare; $giaPresenti = $piano.GiaPresenti; $troppoGrandi = $piano.TroppoGrandi; $totale = $piano.Totale
-    Scrivi ("Trovati {0} file. Gia' sulla chiavetta: {1}. Da copiare: {2} ({3:N2} GB)." -f $script:Trovati.Count, $giaPresenti, $daCopiare.Count, ($totale / 1GB)) Green
-    if ($daCopiare.Count -eq 0) { Scrivi "Niente di nuovo da copiare." Green; ImpostaEsito 'COMPLETATO: niente di nuovo da copiare'; return }
-    if ($totale -gt $disco.FreeSpace) { Scrivi ("ATTENZIONE: spazio insufficiente (liberi {0:N2} GB). Copio finche' c'e' posto." -f ($disco.FreeSpace / 1GB)) Yellow }
+    Write-Host ""
+    Scrivi ("Ho trovato {0} foto e video." -f $script:Trovati.Count) Green
+    if ($giaPresenti -gt 0) { Scrivi ("Ne avevo gia' copiati {0} in precedenza: li salto." -f $giaPresenti) Green }
+    if ($daCopiare.Count -eq 0) { Scrivi "Non c'e' niente di nuovo da copiare. Tutto era gia' al sicuro." Green; ImpostaEsito 'COMPLETATO: niente di nuovo da copiare'; Apri $base; return }
+    Scrivi ("Da copiare ora: {0} ({1:N2} GB)." -f $daCopiare.Count, ($totale / 1GB)) Green
+    if ($totale -gt $disco.FreeSpace) { Scrivi ("ATTENZIONE: non c'e' abbastanza spazio (liberi {0:N2} GB). Copio finche' c'e' posto." -f ($disco.FreeSpace / 1GB)) Yellow }
     Stato 'in attesa della conferma per iniziare la copia'
-    if ((Read-Host "Premi Invio per iniziare (0 = esci)") -eq '0') { Scrivi "Annullato dall'utente."; ImpostaEsito 'ANNULLATO: l utente non ha avviato la copia'; return }
+    if ((Read-Host "Premi INVIO per iniziare la copia (scrivi 0 per annullare)").Trim() -eq '0') { Scrivi "Annullato: non ho copiato nulla."; ImpostaEsito 'ANNULLATO: l utente non ha avviato la copia'; return }
 
     # 4) copia
     $temp = Join-Path $radice "_temp_$PID"
@@ -311,6 +387,8 @@ function Principale {
     $ok = 0; $errori = 0; $consecutivi = 0; $k = 0; $avvisi = 0; $copiati = [int64]0
     $n = $daCopiare.Count
     $inizio = Get-Date
+    Write-Host ""
+    Write-Host "Copia in corso. NON scollegare il cavo e NON chiudere la finestra." -ForegroundColor Yellow
     Registra "Inizio copia di $n file."
     try {
         foreach ($d in $daCopiare) {
@@ -330,11 +408,12 @@ function Principale {
                 $ok++; $consecutivi = 0; $copiati += $f.Byte
                 Registra ("OK  {0}  ({1} byte, {2:N1} s, {3:N1} MB/s)" -f $etichetta, $f.Byte, $sec, ($f.Byte / 1MB / $sec))
                 if ($avviso) { $avvisi++; Registra "AVVISO  ${etichetta}: $avviso" }
+                if ($k % 10 -eq 0 -or $k -eq $n) { Write-Host ("  Copiati {0} di {1} ({2}%)" -f $k, $n, [int](100 * $k / $n)) }
             } catch {
                 $errori++; $consecutivi++
-                Write-Host "ERRORE  ${etichetta}: $($_.Exception.Message)" -ForegroundColor Red
+                Write-Host "PROBLEMA con ${etichetta}: $(ErroreSemplice $_.Exception.Message)" -ForegroundColor Red
                 Registra "ERRORE  ${etichetta}: $(DettaglioErrore $_) | $($_.ScriptStackTrace -replace '\r?\n', ' / ')"
-                if ($consecutivi -ge 3) { Scrivi "3 errori di fila: mi fermo. Ricollega il telefono e rilancia: riprendo da dove ero." Red; ImpostaEsito 'FERMATO: 3 errori di fila durante la copia'; break }
+                if ($consecutivi -ge 3) { Scrivi "Ho avuto 3 problemi di fila, quindi mi fermo. Controlla il cavo e che il telefono sia sbloccato, poi rilancia il programma: riprendo da dove ero arrivato." Red; ImpostaEsito 'FERMATO: 3 errori di fila durante la copia'; break }
             }
             if ($k % 25 -eq 0) { Registra ("AVANZAMENTO: {0} di {1}, copiati {2}, errori {3}, {4:N2} GB" -f $k, $n, $ok, $errori, ($copiati / 1GB)); Sincronizza }
         }
@@ -344,8 +423,26 @@ function Principale {
         Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
         $durata = (Get-Date) - $inizio
         $libero = ''
-        try { $libero = " Spazio libero ora sulla chiavetta: {0:N2} GB." -f ((SpazioLibero $disco.DeviceID) / 1GB) } catch {}
-        Scrivi ("RIEPILOGO: elaborati {0} di {1}, copiati {2} ({3:N2} GB), gia' presenti {4}, errori {5}, avvisi {6}, saltati oltre 4 GB {7}, errori di lettura {8}, durata {9:00}:{10:mm\:ss}.{11}" -f $k, $n, $ok, ($copiati / 1GB), $giaPresenti, $errori, $avvisi, $troppoGrandi, $script:ErroriScansione, [math]::Floor($durata.TotalHours), $durata, $libero) Green
+        try { $libero = " Spazio libero ora: {0:N2} GB." -f ((SpazioLibero $disco.DeviceID) / 1GB) } catch {}
+        Registra ("RIEPILOGO: elaborati {0} di {1}, copiati {2} ({3:N2} GB), gia' presenti {4}, errori {5}, avvisi {6}, saltati oltre 4 GB {7}, errori di lettura {8}, durata {9:00}:{10:mm\:ss}.{11}" -f $k, $n, $ok, ($copiati / 1GB), $giaPresenti, $errori, $avvisi, $troppoGrandi, $script:ErroriScansione, [math]::Floor($durata.TotalHours), $durata, $libero)
+    }
+
+    # 5) messaggio finale
+    Write-Host ""
+    if ($errori -eq 0 -and $script:Esito -like 'COMPLETATO*') {
+        Write-Host "==============================================================" -ForegroundColor Green
+        Write-Host "   FATTO!  Ho copiato $ok foto e video." -ForegroundColor Green
+        Write-Host "==============================================================" -ForegroundColor Green
+        Write-Host "Li trovi in questa cartella (si apre da sola):"
+        Write-Host "  $base" -ForegroundColor Cyan
+        Write-Host "Ora puoi scollegare il cavo o la chiavetta." -ForegroundColor Green
+        if ($troppoGrandi -gt 0) { Write-Host "$troppoGrandi video non sono stati copiati perche' sono troppo grandi per questa chiavetta (formato FAT32)." -ForegroundColor Yellow }
+        Suona; Apri $base
+    } else {
+        Write-Host "Non e' andato tutto bene: copiati $ok, con problemi $errori." -ForegroundColor Yellow
+        Write-Host "Nessun problema: rilancia questo programma e ripartira' da dove si e' fermato, senza rifare quello che e' gia' stato copiato." -ForegroundColor Yellow
+        Write-Host "Se continua a non funzionare, fai vedere a chi ti aiuta il file 'rapporto' (si apre da solo)." -ForegroundColor Yellow
+        Suona; Apri $rapporti
     }
 }
 
@@ -377,7 +474,7 @@ function Avvia {
         Write-Host ""
         Write-Host "Esito: $script:Esito" -ForegroundColor Cyan
         Write-Host "Rapporto sul PC: $script:Log" -ForegroundColor Cyan
-        if ($script:LogUsb) { Write-Host "Copia sulla chiavetta: $script:LogUsb" -ForegroundColor Cyan }
+        if ($script:LogUsb) { Write-Host "Copia del rapporto: $script:LogUsb" -ForegroundColor Cyan }
     }
 }
 
