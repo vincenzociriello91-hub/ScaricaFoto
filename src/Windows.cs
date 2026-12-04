@@ -107,10 +107,12 @@ namespace ScaricaFoto
                 if ((path.Contains("usb#") || !fs) && !Regex.IsMatch(path, "^[A-Za-z]:"))
                     res.Add(new Sorgente { Testo = "Telefono: " + nome, Nome = nome, Radice = new ShellElemento(shell, it).Figli() });
             }
-            foreach (var d in Dischi().Where(x => x.DriveType == DriveType.Removable))
+            // Chiavette, schede e dischi esterni (Windows vede i dischi USB grandi come "fissi"); mai il disco di Windows.
+            foreach (var d in Dischi().Where(x => Sigla(x) != SistemaDisco()))
             {
-                var nome = d.VolumeLabel.Length > 0 ? d.VolumeLabel + " (" + Sigla(d) + ")" : "Chiavetta (" + Sigla(d) + ")";
-                res.Add(new Sorgente { Testo = "Chiavetta o scheda di memoria: " + nome, Nome = nome, Dispositivo = Sigla(d), Radice = ShellElemento.Elenca(shell, shell.NameSpace(d.Name)) });
+                var tipo = d.DriveType == DriveType.Removable ? "Chiavetta o scheda di memoria" : "Disco";
+                var nome = d.VolumeLabel.Length > 0 ? d.VolumeLabel + " (" + Sigla(d) + ")" : tipo + " (" + Sigla(d) + ")";
+                res.Add(new Sorgente { Testo = tipo + ": " + nome, Nome = nome, Dispositivo = Sigla(d), Radice = ShellElemento.Elenca(shell, shell.NameSpace(d.Name)) });
             }
             return res;
         }

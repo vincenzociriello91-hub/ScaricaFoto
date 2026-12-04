@@ -235,9 +235,10 @@ function ElencoSorgenti {
         [void]$r.Add([pscustomobject]@{ Testo = "Telefono: $($t.Name)"; Nome = [string]$t.Name; Radice = $t.GetFolder; DeviceID = $null })
     }
     foreach ($d in (ElencoDischi)) {
-        if ($d.DriveType -ne 2) { continue }
-        $nome = if ($d.VolumeName) { "$($d.VolumeName) ($($d.DeviceID))" } else { "Chiavetta ($($d.DeviceID))" }
-        [void]$r.Add([pscustomobject]@{ Testo = "Chiavetta o scheda di memoria: $nome"; Nome = $nome; Radice = $script:Shell.NameSpace($d.DeviceID + '\'); DeviceID = $d.DeviceID })
+        if ($d.DeviceID -eq $env:SystemDrive) { continue }   # Windows vede i dischi USB grandi come fissi: si accettano, mai il disco di Windows
+        $tipo = if ($d.DriveType -eq 2) { 'Chiavetta o scheda di memoria' } else { 'Disco' }
+        $nome = if ($d.VolumeName) { "$($d.VolumeName) ($($d.DeviceID))" } else { "$tipo ($($d.DeviceID))" }
+        [void]$r.Add([pscustomobject]@{ Testo = "${tipo}: $nome"; Nome = $nome; Radice = $script:Shell.NameSpace($d.DeviceID + '\'); DeviceID = $d.DeviceID })
     }
     return $r
 }
