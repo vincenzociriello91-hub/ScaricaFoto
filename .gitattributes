@@ -1,1 +1,2 @@
-*.bat text eol=crlf
+# Il .bat deve restare CRLF anche nel repository (download "Raw" o ZIP da GitHub): niente conversione.
+*.bat -text
