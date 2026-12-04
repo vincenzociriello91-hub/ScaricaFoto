@@ -12,7 +12,7 @@ namespace ScaricaFoto
 {
     static class Programma
     {
-        public const string Versione = "2.1";
+        public const string Versione = "2.2";
         [STAThread]
         static void Main()
         {

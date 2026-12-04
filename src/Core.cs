@@ -126,6 +126,16 @@ namespace ScaricaFoto
         public static bool EVideo(string nome) { return Filmati.Contains(Path.GetExtension(nome).ToLowerInvariant()); }
         // Date prima del 1971 (es. 1899) = "sconosciuta" per Windows.
         public static DateTime? DataValida(DateTime? d) { return d.HasValue && d.Value.Year >= 1971 ? d : (DateTime?)null; }
+        // Data del file: quella del telefono se valida, altrimenti quella nel nome (IMG_20240305_..., PXL_20240305..., VID-20240305-WA...).
+        public static DateTime? DataEffettiva(FileTrovato f)
+        {
+            var d = DataValida(f.Data);
+            if (d != null) return d;
+            var m = Regex.Match(f.Nome ?? "", @"(?<![0-9])((?:19|20)[0-9]{2})([01][0-9])([0-3][0-9])(?![0-9])");
+            DateTime t;
+            if (m.Success && DateTime.TryParse(m.Groups[1].Value + "-" + m.Groups[2].Value + "-" + m.Groups[3].Value, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out t)) return DataValida(t);
+            return null;
+        }
         // Cartella (relativa) dove mettere il file: come sul telefono, oppure divisa per tipo e/o data.
         public static string Sottocartella(FileTrovato f, Opzioni o)
         {
@@ -133,7 +143,7 @@ namespace ScaricaFoto
             if (o.PerTipo) parti.Add(EVideo(f.Nome) ? "Video" : "Foto");
             if (o.PerData)
             {
-                var d = DataValida(f.Data);
+                var d = DataEffettiva(f);
                 if (d == null) parti.Add("Data sconosciuta");
                 else { parti.Add(d.Value.Year.ToString()); parti.Add(d.Value.Month.ToString("00") + " - " + Mesi[d.Value.Month - 1]); }
             }
@@ -240,7 +250,7 @@ namespace ScaricaFoto
         public List<Periodo> Periodi()
         {
             var l = new List<Periodo> { new Periodo { Testo = "Tutto il periodo", Vale = d => true } };
-            var date = Trovati.Select(f => Util.DataValida(f.Data)).Where(d => d.HasValue).Select(d => d.Value).ToList();
+            var date = Trovati.Select(f => Util.DataEffettiva(f)).Where(d => d.HasValue).Select(d => d.Value).ToList();
             if (date.Count == 0) return l;
             var limite = DateTime.Now.AddDays(-30);
             int n30 = date.Count(d => d >= limite);
@@ -254,18 +264,20 @@ namespace ScaricaFoto
         }
 
         // Piano: applica le scelte, salta i file gia' presenti e (su FAT32) quelli da 4 GB in su.
-        // shortcut: se si divide per tipo/data, due file diversi con stesso nome e stessa dimensione nella stessa cartella contano come uno; migliorare con un confronto di data se serve.
         public Piano Pianifica(string baseDir, string fs, Opzioni o)
         {
             if (o.Periodo == null) o.Periodo = Periodi()[0];
             R.Scrivi("Scelte: foto=" + o.Foto + ", video=" + o.Video + ", periodo='" + o.Periodo.Testo + "', dividi per tipo=" + o.PerTipo + ", dividi per data=" + o.PerData);
             var p = new Piano();
+            var viste = new HashSet<string>();   // due file del telefono con lo stesso nome nella stessa cartella di destinazione sono file diversi: il secondo prende "(1)"
             foreach (var f in Trovati)
             {
                 if (Util.EVideo(f.Nome) ? !o.Video : !o.Foto) { p.Esclusi++; continue; }
-                if (!o.Periodo.Vale(Util.DataValida(f.Data))) { p.Esclusi++; continue; }
+                if (!o.Periodo.Vale(Util.DataEffettiva(f))) { p.Esclusi++; continue; }
                 var dir = Util.DirDestinazione(baseDir, Util.Sottocartella(f, o));
                 var nome = Util.NomeSicuro(f.Nome);
+                for (int n = 1; !viste.Add(Path.Combine(dir, nome).ToLowerInvariant()); n++)
+                    nome = Path.GetFileNameWithoutExtension(Util.NomeSicuro(f.Nome)) + " (" + n + ")" + Path.GetExtension(Util.NomeSicuro(f.Nome));
                 if (Util.PercorsoLibero(dir, nome, f.Byte) == null) { p.GiaPresenti++; continue; }
                 if (fs == "FAT32" && f.Byte >= 4L * 1073741824L) { p.TroppoGrandi++; R.Scrivi("SALTATO (oltre 4 GB, FAT32): " + f.Cartella + "\\" + f.Nome); continue; }
                 p.DaCopiare.Add(new Voce { File = f, Dir = dir, Nome = nome });

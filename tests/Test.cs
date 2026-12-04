@@ -157,7 +157,7 @@ namespace ScaricaFoto.Test
                 var mix = Fake.D("m",
                     Fake.F("f1.jpg", 3, "abc", new DateTime(2024, 3, 5)), Fake.F("f2.jpg", 3, "abc", new DateTime(2023, 12, 31)),
                     Fake.F("v1.mp4", 3, "xyz", new DateTime(2024, 3, 20)), Fake.F("senzadata.jpg", 3, "abc", new DateTime(1899, 12, 30)));
-                var l8 = Nuovo(tmp, out r); l8.Cerca(mix.Sotto);
+                var l8 = Nuovo(tmp, out r); var r8 = r; l8.Cerca(mix.Sotto);
                 var per = l8.Periodi();
                 Assert(per[0].Testo == "Tutto il periodo" && per.Any(x => x.Testo.StartsWith("Solo il 2024 (2 file)")) && per.Any(x => x.Testo.StartsWith("Solo il 2023 (1 file)")), "periodi: " + string.Join("; ", per.Select(x => x.Testo)));
                 var b8 = Path.Combine(tmp, "o1");
@@ -173,8 +173,26 @@ namespace ScaricaFoto.Test
                 var es8 = l8.Copia(l8.Pianifica(b8, "exFAT", new Opzioni { PerTipo = true, PerData = true }), b8, "X:");
                 Assert(es8.Testo == "COMPLETATO" && File.Exists(Path.Combine(b8, "Video", "2024", "03 - Marzo", "v1.mp4")), "copia divisa: " + es8.Testo);
 
+                // stesso nome e stessa dimensione in cartelle diverse del telefono, dividendo per data: restano due file
+                var due = Fake.D("due",
+                    Fake.D("A", Fake.F("IMG_0001.jpg", 3, "aaa", new DateTime(2024, 3, 5))),
+                    Fake.D("B", Fake.F("IMG_0001.jpg", 3, "bbb", new DateTime(2024, 3, 9))));
+                var l11 = Nuovo(tmp, out r); var b11 = Path.Combine(tmp, "o11");
+                var p11 = Prepara(l11, due.Sotto, b11, "exFAT", new Opzioni { PerData = true });
+                Assert(p11.DaCopiare.Count == 2 && p11.DaCopiare.Select(v => v.Nome).OrderBy(x => x).SequenceEqual(new[] { "IMG_0001 (1).jpg", "IMG_0001.jpg" }), "omonimi: " + string.Join(",", p11.DaCopiare.Select(v => v.Nome)));
+                Assert(l11.Copia(p11, b11, "X:").Copiati == 2, "omonimi copiati entrambi");
+                var p11b = Prepara(Nuovo(tmp, out r), due.Sotto, b11, "exFAT", new Opzioni { PerData = true });
+                Assert(p11b.DaCopiare.Count == 0 && p11b.GiaPresenti == 2, "omonimi: rilancio riconosce entrambi");
+
+                // data dal nome del file quando il telefono non la da'
+                var nomi2 = Fake.D("n", Fake.F("IMG_20240305_101500.jpg", 3, "abc", new DateTime(1899, 12, 30)), Fake.F("VID-20231231-WA0001.mp4", 3, "xyz"), Fake.F("foto_1234567890.jpg", 3));
+                var l12 = Nuovo(tmp, out r);
+                var p12 = Prepara(l12, nomi2.Sotto, Path.Combine(tmp, "o12"), "exFAT", new Opzioni { PerData = true });
+                var d12 = p12.DaCopiare.Select(v => Path.GetFileName(Path.GetDirectoryName(v.Dir)) + "/" + Path.GetFileName(v.Dir)).OrderBy(x => x).ToList();
+                Assert(d12.SequenceEqual(new[] { "2023/12 - Dicembre", "2024/03 - Marzo", "o12/Data sconosciuta" }), "date dal nome: " + string.Join(",", d12));
+
                 // verifica finale
-                Assert(es8.Verificati == 4 && es8.NonVerificati == 0 && File.ReadAllText(r.Percorso).Contains("VERIFICA: 4 file controllati"), "verifica ok");
+                Assert(es8.Verificati == 4 && es8.NonVerificati == 0 && File.ReadAllText(r8.Percorso).Contains("VERIFICA: 4 file controllati"), "verifica ok");
                 var l9 = Nuovo(tmp, out r); var b9 = Path.Combine(tmp, "o9");
                 var p9 = Prepara(l9, mix.Sotto, b9, "exFAT");
                 var voce0 = p9.DaCopiare[0];
